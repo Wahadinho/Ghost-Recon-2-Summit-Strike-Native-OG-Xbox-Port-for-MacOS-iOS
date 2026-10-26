@@ -12,9 +12,12 @@ GPU → Vulkan, MCPX APU → XAudio2, USB pads → SDL2, keyboard and mouse).
 disc). This repository holds only the port's own source code; the
 recompiled game code is generated on your machine from your `default.xbe`.
 
-Status: **in development** (v0.1). The port of the base game,
-*Ghost Recon 2*, is further along — see
-[ghostrecon2-recomp](https://github.com/ElKev118/ghostrecon2-recomp).
+Current release: **v1.0** (see the
+[releases](https://github.com/ElKev118/summitstrike-recomp/releases)). The
+whole single-player campaign and its cutscenes play through. Not covered yet:
+multiplayer / co-op / System Link / Xbox Live (untested), and navigating the
+port's options menu with a controller (keyboard and mouse only). The port of
+the base game is [ghostrecon2-recomp](https://github.com/ElKev118/ghostrecon2-recomp).
 
 ## Playing (release build)
 
