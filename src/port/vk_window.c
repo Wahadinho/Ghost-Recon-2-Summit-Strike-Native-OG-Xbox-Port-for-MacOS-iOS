@@ -852,8 +852,10 @@ static int window_thread(void *unused)
                  * surfaces) -- the brief glitches do not reproduce on
                  * demand. */
                 static unsigned marks;
+                extern void vkb_dump_presents(const char *why);
                 fprintf(stderr, "[MARK] #%u t=%u ms -- user saw a glitch\n",
                         ++marks, SDL_GetTicks());
+                vkb_dump_presents("F8");
                 fflush(stderr);
                 continue;
             }
@@ -881,6 +883,10 @@ static int window_thread(void *unused)
             if (ev.type == SDL_QUIT) {
                 /* Lifted code cannot be stopped mid-flight; closing the
                  * window ends the process, as the user expects. */
+                {
+                    extern void vkb_dump_presents(const char *why);
+                    vkb_dump_presents("window closed");
+                }
                 fprintf(stderr, "[VKW] window closed, exiting\n");
                 fflush(stderr);
                 _exit(0);

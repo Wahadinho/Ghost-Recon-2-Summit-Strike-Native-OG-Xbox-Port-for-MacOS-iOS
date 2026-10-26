@@ -264,6 +264,17 @@ static void mark_lut(const Surface *s)
 static long long s_stat_wait;
 static unsigned s_stat_begins, s_stat_uploads;
 static unsigned s_stat_passes, s_stat_barriers, s_stat_copies, s_stat_draws;
+
+/* The last flips, for a glitch that does not reproduce on demand: which
+ * surface each one showed and what was drawn since the one before. Dumped to
+ * the log by F8 (vkb_dump_presents) and when the window closes. */
+typedef struct {
+    uint32_t tick, va, sva, w, h, written, draws, passes, cpu_newer;
+} PresentRec;
+#define PREC_N 256
+static PresentRec s_prec[PREC_N];
+static unsigned s_prec_count;
+static unsigned s_draw_total, s_bind_total;
 /* Bumped at every vkCmdBeginRendering: draw_vertices re-records its state. */
 static uint32_t s_cmd_epoch;
 static uint64_t s_stat_hash_bytes;   /* texture bytes hashed for change checks */
@@ -731,6 +742,7 @@ static int bind_target(const Nv2aSurface *sf, uint32_t zeta_va)
     vkCmdBeginRendering(cur()->cmd, &ri);
     s_cmd_epoch++;
     s_stat_passes++;
+    s_bind_total++;
     B.rendering = 1;
     B.rt_color = c;
     B.rt_depth = d;
@@ -2642,6 +2654,7 @@ static void draw_vertices(const Nv2aSurface *sf, const Nv2aRenderState *rs,
         s_cs.have_vb = 0;
     }
     s_stat_draws++;
+    s_draw_total++;
     if (s_dpool && s_dn[B.fi] < DRAW_TS_MAX) {
         DrawInfo *di = &s_dinfo[B.fi][s_dn[B.fi]];
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_dpool,
@@ -3532,6 +3545,22 @@ static void apply_render_scale(void)
 static void vkb_present_frame(uint32_t va, uint32_t pitch, uint32_t w, uint32_t h,
                               uint32_t aa_sx, uint32_t aa_sy);
 
+void vkb_dump_presents(const char *why)
+{
+    unsigned n = s_prec_count < PREC_N ? s_prec_count : PREC_N, i;
+    fprintf(stderr, "[VKB] last %u flips (%s), oldest first: ms since the previous, "
+            "presented VA, surface shown, size, last-written seq, draws and passes "
+            "since the previous flip, CPU-newer flag\n", n, why);
+    for (i = 0; i < n; i++) {
+        const PresentRec *r = &s_prec[(s_prec_count - n + i) % PREC_N];
+        const PresentRec *q = i ? &s_prec[(s_prec_count - n + i - 1) % PREC_N] : r;
+        fprintf(stderr, "[VKB]   +%ums %08X -> %08X %ux%u seq %u draws %u passes %u%s\n",
+                (unsigned)(r->tick - q->tick), r->va, r->sva, r->w, r->h, r->written,
+                r->draws, r->passes, r->cpu_newer ? " cpu-newer" : "");
+    }
+    fflush(stderr);
+}
+
 static void vkb_present(uint32_t va, uint32_t pitch, uint32_t w, uint32_t h,
                         uint32_t aa_sx, uint32_t aa_sy)
 {
@@ -3585,6 +3614,19 @@ static void vkb_present_frame(uint32_t va, uint32_t pitch, uint32_t w, uint32_t 
                         "showing %s %ux%u\n", va, w, h, pitch, s ? "one" : "none",
                         s ? s->w : 0, s ? s->h : 0);
         }
+    }
+    {
+        static unsigned last_draws, last_binds;
+        PresentRec *r = &s_prec[s_prec_count++ % PREC_N];
+        r->tick = GetTickCount();
+        r->va = va; r->w = w; r->h = h;
+        r->sva = s ? s->va : 0;
+        r->written = s ? (uint32_t)s->written : 0;
+        r->cpu_newer = s ? (uint32_t)s->cpu_newer : 0;
+        r->draws = s_draw_total - last_draws;
+        r->passes = s_bind_total - last_binds;
+        last_draws = s_draw_total;
+        last_binds = s_bind_total;
     }
     begin_frame();
     if (s && w && h) {
