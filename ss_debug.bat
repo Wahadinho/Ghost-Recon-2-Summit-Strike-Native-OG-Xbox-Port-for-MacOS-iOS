@@ -10,7 +10,7 @@ cd /d "%~dp0build\Release"
 set RECOMP_DEBUG_KEYS=1
 rem Skip the intro movies (they lag until the XMV timing is fixed): the pad
 rem presses A at these ms marks. Delete this line to watch them.
-set RECOMP_PAD_SCRIPT=8000:a,10000:a,12000:a,14000:a,16000:a,18000:a,20000:a,23000:a
+set RECOMP_PAD_SCRIPT=6000:a,7000:a,8000:a,9000:a,10000:a,11000:a,12000:a,13000:a,14000:a,15000:a,16000:a,17000:a,18000:a,19000:a,20000:a,21000:a,22000:a,23000:a,24000:a,25000:a
 summitstrike.exe > run_debug.log 2>&1
 echo Exit code: %ERRORLEVEL%  (log: %CD%\run_debug.log)
 pause

@@ -114,6 +114,10 @@ void ss_startup(void)
     set_default("RECOMP_PB_THREADS", "2");
     set_default("RECOMP_SS_FRAME_MS", "0");
     set_default("RECOMP_AUDIO_VOLUME", "80");
+    /* Summit Strike's DirectSound resets the audio hardware unless the effects
+     * DSP's heartbeat word (0xFE85A018, read through the pointer at
+     * 0x005226E0) holds 0x00CCCCCC; there is no DSP, so the APU keeps it. */
+    set_default("RECOMP_APU_EP_HEARTBEAT", "0x5A018");
 
     save_dir(s_save, sizeof s_save);
 }
