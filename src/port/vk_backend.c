@@ -281,6 +281,20 @@ static int s_popen;                         /* a pass's first stamp is written *
 typedef struct { uint32_t key; double ms; unsigned n; } PassAgg;
 static PassAgg s_pagg[48];
 static int s_pagg_n;
+static double s_plast_ms[PASS_TS_MAX];     /* the latest frame, pass by pass */
+static uint32_t s_plast_key[PASS_TS_MAX];
+static int s_plast_n;
+
+/* RECOMP_VK_PASS_TIMING=3: also a stamp before every draw; the latest frame's
+ * most expensive draws are printed with the state they ran under. */
+#define DRAW_TS_MAX 1024
+typedef struct { uint32_t count, blend, bsrc, bdst, ztest, zwrite, atest, fmt; } DrawInfo;
+static VkQueryPool s_dpool;
+static DrawInfo s_dinfo[VKB_FRAMES][DRAW_TS_MAX];
+static int s_dn[VKB_FRAMES];
+static DrawInfo s_dlast_info[DRAW_TS_MAX];
+static double s_dlast_ms[DRAW_TS_MAX];
+static int s_dlast_n;
 
 /* ---------------------------------------------------------------------- */
 
@@ -414,9 +428,12 @@ static void begin_frame(void)
             if (vkGetQueryPoolResults(B.dev, s_ppool, (uint32_t)(B.fi * PASS_TS_MAX * 2),
                                       (uint32_t)(n * 2), sizeof ts, ts, sizeof(uint64_t),
                                       VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+                s_plast_n = n;
                 for (k = 0; k < n; k++) {
                     double ms = (double)(ts[k * 2 + 1] - ts[k * 2])
                               * B.c->props.limits.timestampPeriod / 1e6;
+                    s_plast_ms[k] = ms;
+                    s_plast_key[k] = s_pkey[B.fi][k];
                     for (j = 0; j < s_pagg_n && s_pagg[j].key != s_pkey[B.fi][k]; j++)
                         ;
                     if (j == s_pagg_n && s_pagg_n < 48) {
@@ -432,6 +449,21 @@ static void begin_frame(void)
                 }
             }
             s_pn[B.fi] = 0;
+        }
+        if (s_dpool && s_dn[B.fi] > 0) {
+            uint64_t ts[DRAW_TS_MAX + 1];
+            int n = s_dn[B.fi], k;
+            if (vkGetQueryPoolResults(B.dev, s_dpool, (uint32_t)(B.fi * (DRAW_TS_MAX + 1)),
+                                      (uint32_t)(n + 1), sizeof ts, ts, sizeof(uint64_t),
+                                      VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+                s_dlast_n = n;
+                for (k = 0; k < n; k++) {
+                    s_dlast_ms[k] = (double)(ts[k + 1] - ts[k])
+                                  * B.c->props.limits.timestampPeriod / 1e6;
+                    s_dlast_info[k] = s_dinfo[B.fi][k];
+                }
+            }
+            s_dn[B.fi] = 0;
         }
     }
     vkResetFences(B.dev, 1, &f->fence);
@@ -459,6 +491,11 @@ static void begin_frame(void)
         s_pn[B.fi] = 0;
         s_popen = 0;
     }
+    if (s_dpool) {
+        vkCmdResetQueryPool(f->cmd, s_dpool, (uint32_t)(B.fi * (DRAW_TS_MAX + 1)),
+                            DRAW_TS_MAX + 1);
+        s_dn[B.fi] = 0;
+    }
 }
 
 static void end_rendering(void)
@@ -484,6 +521,9 @@ static void submit_frame(void)
     if (!f->recording)
         return;
     end_rendering();
+    if (s_dpool && s_dn[B.fi] > 0)
+        vkCmdWriteTimestamp(f->cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_dpool,
+                            (uint32_t)(B.fi * (DRAW_TS_MAX + 1) + s_dn[B.fi]));
     if (s_qpool) {
         vkCmdWriteTimestamp(f->cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_qpool,
                             (uint32_t)(B.fi * 2 + 1));
@@ -1949,6 +1989,11 @@ static int init(void)
             qi.queryCount = VKB_FRAMES * PASS_TS_MAX * 2;
             if (vkCreateQueryPool(B.dev, &qi, NULL, &s_ppool) != VK_SUCCESS)
                 s_ppool = VK_NULL_HANDLE;
+            if (s_ppool && getenv("RECOMP_VK_PASS_TIMING")[0] == '3') {
+                qi.queryCount = VKB_FRAMES * (DRAW_TS_MAX + 1);
+                if (vkCreateQueryPool(B.dev, &qi, NULL, &s_dpool) != VK_SUCCESS)
+                    s_dpool = VK_NULL_HANDLE;
+            }
         }
     }
 
@@ -2597,6 +2642,17 @@ static void draw_vertices(const Nv2aSurface *sf, const Nv2aRenderState *rs,
         s_cs.have_vb = 0;
     }
     s_stat_draws++;
+    if (s_dpool && s_dn[B.fi] < DRAW_TS_MAX) {
+        DrawInfo *di = &s_dinfo[B.fi][s_dn[B.fi]];
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_dpool,
+                            (uint32_t)(B.fi * (DRAW_TS_MAX + 1) + s_dn[B.fi]));
+        di->count = s_vsh ? s_vsh->nindices : count;
+        di->blend = rs->blend_enable; di->bsrc = rs->blend_src; di->bdst = rs->blend_dst;
+        di->ztest = rs->depth_test_enable; di->zwrite = rs->depth_write;
+        di->atest = rs->alpha_test_enable;
+        di->fmt = px ? 1 : 0;
+        s_dn[B.fi]++;
+    }
     if (s_vsh) {
         if (!s_cs.have_ib || s_cs.ib_off != ioff) {
             vkCmdBindIndexBuffer(cmd, f->vbuf, ioff, VK_INDEX_TYPE_UINT32);
@@ -3632,7 +3688,7 @@ static void vkb_present_frame(uint32_t va, uint32_t pitch, uint32_t w, uint32_t 
                 if (s_ppool && s_pagg_n > 0) {
                     /* GPU time by colour-target size, largest first. */
                     int a, b, shown = 0;
-                    char line[400];
+                    char line[640];
                     int len = 0;
                     for (a = 0; a < s_pagg_n; a++)
                         for (b = a + 1; b < s_pagg_n; b++)
@@ -3647,7 +3703,90 @@ static void vkb_present_frame(uint32_t va, uint32_t pitch, uint32_t w, uint32_t 
                                         s_pagg[a].key >> 16, s_pagg[a].key & 0xFFFF,
                                         s_pagg[a].ms / frames, (double)s_pagg[a].n / frames);
                     fprintf(stderr, "%s\n", line);
+                    if (getenv("RECOMP_VK_PASS_TIMING")[0] == '2') {
+                        /* One frame pass by pass, in order: size@ms. */
+                        int k;
+                        len = snprintf(line, sizeof line, "[VKB] one frame, pass by pass:");
+                        for (k = 0; k < s_plast_n && len < 600; k++)
+                            len += snprintf(line + len, sizeof line - len, " %ux%u@%.2f",
+                                            s_plast_key[k] >> 16, s_plast_key[k] & 0xFFFF,
+                                            s_plast_ms[k]);
+                        fprintf(stderr, "%s\n", line);
+                    }
                     s_pagg_n = 0;
+                }
+                if (s_dpool && s_dlast_n > 0) {
+                    /* The latest frame's costliest draws. */
+                    int a, b, top[12], nt = 0;
+                    double sum = 0;
+                    for (a = 0; a < s_dlast_n; a++) {
+                        sum += s_dlast_ms[a];
+                        for (b = 0; b < nt && s_dlast_ms[top[b]] >= s_dlast_ms[a]; b++)
+                            ;
+                        if (b < 12) {
+                            int m = nt < 12 ? nt : 11;
+                            for (; m > b; m--)
+                                top[m] = top[m - 1];
+                            top[b] = a;
+                            if (nt < 12) nt++;
+                        }
+                    }
+                    fprintf(stderr, "[VKB] %d draws in the last frame, %.2f ms; costliest:\n", s_dlast_n, sum);
+                    {
+                        /* The same draw shape together: how many, how much. */
+                        static struct { DrawInfo di; double ms; int n; } g[64];
+                        int ng = 0, c, nhist = 0;
+                        uint32_t hist[24];
+                        for (a = 0; a < s_dlast_n; a++) {
+                            DrawInfo key = s_dlast_info[a];
+                            key.count = 0;               /* group by render state */
+                            for (c = 0; c < ng && memcmp(&g[c].di, &key, sizeof(DrawInfo)); c++)
+                                ;
+                            if (c == ng && ng < 64) {
+                                g[ng].di = key;
+                                g[ng].ms = 0;
+                                g[ng].n = 0;
+                                ng++;
+                            }
+                            if (c < ng) {
+                                g[c].ms += s_dlast_ms[a];
+                                g[c].n++;
+
+                            }
+                        }
+                        for (b = 0; b < 6 && b < ng; b++) {
+                            int best = b;
+                            for (c = b + 1; c < ng; c++)
+                                if (g[c].ms > g[best].ms)
+                                    best = c;
+                            if (best != b) {
+                                DrawInfo ti = g[b].di; double tm = g[b].ms; int tn = g[b].n;
+                                g[b].di = g[best].di; g[b].ms = g[best].ms; g[b].n = g[best].n;
+                                g[best].di = ti; g[best].ms = tm; g[best].n = tn;
+                            }
+                            if (b == 0) {
+                                char hb[200]; int hl = 0, q;
+                                for (a = 0; a < s_dlast_n && nhist < 24; a++) {
+                                    DrawInfo key = s_dlast_info[a];
+                                    key.count = 0;
+                                    if (!memcmp(&key, &g[0].di, sizeof key))
+                                        hist[nhist++] = s_dlast_info[a].count;
+                                }
+                                for (q = 0; q < nhist && hl < 180; q++)
+                                    hl += snprintf(hb + hl, sizeof hb - hl, " %u", hist[q]);
+                                fprintf(stderr, "[VKB]   (costliest group's index counts, as first seen:%s)\n", hb);
+                            }
+                            fprintf(stderr, "[VKB]   group: %d draws, %.2f ms total, blend %u (%X/%X), depth test %u write %u, alpha test %u\n",
+                                    g[b].n, g[b].ms, g[b].di.blend, g[b].di.bsrc,
+                                    g[b].di.bdst, g[b].di.ztest, g[b].di.zwrite, g[b].di.atest);
+                        }
+                    }
+                    for (a = 0; a < nt; a++) {
+                        const DrawInfo *di = &s_dlast_info[top[a]];
+                        fprintf(stderr, "[VKB]   draw #%d: %.2f ms, %u indices, blend %u (%X/%X), depth test %u write %u, alpha test %u\n",
+                                top[a], s_dlast_ms[top[a]], di->count, di->blend, di->bsrc, di->bdst,
+                                di->ztest, di->zwrite, di->atest);
+                    }
                 }
                 {
                     /* New shaders and pipelines this second: each one is a
