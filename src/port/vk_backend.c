@@ -23,6 +23,7 @@
  * RECOMP_RENDERER=vk turns it on (needs RECOMP_WINDOW=sdl); anything else
  * leaves the CPU rasteriser in charge.
  */
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +59,14 @@ typedef struct {
      * the flag. */
     int cpu_newer;
     uint32_t written;       /* B.write_seq when last drawn/cleared/blitted into */
+    /* The guest memory under the surface, hashed when it is sampled as a
+     * texture: a render target's memory does not change on its own, so a
+     * change with no draw into the surface in between is the CPU's -- a movie
+     * frame the decoder wrote where a mission's surface used to be. */
+    uint64_t memh;
+    uint32_t memh_seq;      /* `written` when memh was taken */
+    uint32_t memh_frame;    /* B.frame_no it was last checked on */
+    int      memh_valid;
 } Surface;
 
 typedef struct {
@@ -275,6 +284,10 @@ typedef struct {
 static PresentRec s_prec[PREC_N];
 static unsigned s_prec_count;
 static unsigned s_draw_total, s_bind_total;
+/* YUV textures (the XMV player's frames): uploads and checks this second, and
+ * what the last frame uploaded looked like. */
+static unsigned s_yuv_up, s_yuv_chk, s_yuv_va, s_yuv_fmt;
+static double s_yuv_mean[4], s_yuv_std;
 /* Bumped at every vkCmdBeginRendering: draw_vertices re-records its state. */
 static uint32_t s_cmd_epoch;
 static uint64_t s_stat_hash_bytes;   /* texture bytes hashed for change checks */
@@ -993,6 +1006,43 @@ static VkImageView texture_view(const Nv2aTexStage *st)
             fprintf(stderr, "[VKB] tex %08X %ux%u: no surface that wide, using %ux%u (written %u, seq %u)\n",
                     src->offset, src->width, src->height, s->w, s->h, s->written, B.write_seq);
     }
+    if (s && (src->color == 0x24 || src->color == 0x25 || src->color == 0x0B
+              || src->color == 0x0C || src->color == 0x0E || src->color == 0x0F)) {
+        /* YUV, paletted and block-compressed textures cannot be rendered
+         * into, so memory that holds one is not a surface of ours: a movie
+         * frame the decoder wrote with the CPU into memory a mission's render
+         * target used to occupy (the campaign outro showed that old image --
+         * smooth colour fields -- instead of the video). */
+        static unsigned said;
+        if (said++ < 20)
+            fprintf(stderr, "[VKB] tex %08X %ux%u fmt %02X is not a render-target format: "
+                    "reading guest memory, not the surface %08X (%ux%u)\n",
+                    src->offset, src->width, src->height, src->color, s->va, s->w, s->h);
+        s = NULL;
+    }
+    if (s && s->w < src->width) {
+        /* A surface narrower than the texture cannot be it: a 256-wide
+         * colour table at the address a 640-wide movie frame now lives at
+         * showed the table, smeared over the screen. */
+        s = NULL;
+    }
+    if (s && !s->cpu_newer && s->memh_frame != B.frame_no) {
+        uint32_t nbytes = tex_bytes(src);
+        uint64_t mh = hash_bytes(mem + s->va, nbytes);
+        s->memh_frame = B.frame_no;
+        if (s->memh_valid && s->memh_seq == s->written && s->memh != mh) {
+            static unsigned said;
+            s->cpu_newer = 1;
+            if (said++ < 20)
+                fprintf(stderr, "[VKB] surface %08X %ux%u: guest memory changed with no draw into it "
+                        "(seq %u): sampling memory, not the image\n",
+                        s->va, s->w, s->h, s->written);
+        } else if (!s->memh_valid || s->memh_seq != s->written) {
+            s->memh = mh;
+            s->memh_seq = s->written;
+            s->memh_valid = 1;
+        }
+    }
     if (s && s->cpu_newer)
         s = NULL;                              /* read guest memory instead */
     if (s) {
@@ -1080,6 +1130,8 @@ static VkImageView texture_view(const Nv2aTexStage *st)
     }
     h = hash_bytes(mem + src->offset, tex_bytes(src));
     s_stat_hash_bytes += tex_bytes(src);
+    if (src->color == 0x24 || src->color == 0x25)
+        s_yuv_chk++;
     if (t && t->img && t->hash != h)
         t->changes++;
     if (t && t->hash == h) {
@@ -1111,9 +1163,38 @@ static VkImageView texture_view(const Nv2aTexStage *st)
         t->w = src->width;
         t->h = src->height;
         t->pitch = src->pitch;
+        {
+            /* Full-screen-sized textures are the movie player's frames and
+             * the like: where they live and in what format. */
+            static unsigned said;
+            if (src->width >= 512 && src->height >= 360 && said++ < 40)
+                fprintf(stderr, "[VKB] new texture %08X %ux%u fmt %02X pitch %u (%s)\n",
+                        src->offset, src->width, src->height, src->color, src->pitch,
+                        st->normalised ? "normalised" : "texel coords");
+        }
     }
     if (!upload_texture(t, src))
         return NULL;
+    if (src->color == 0x24 || src->color == 0x25) {
+        /* Per-byte means (lane 0..3 of each dword) and the spread of the luma
+         * lanes: a decoded frame has detail, a flat or smooth one does not. */
+        const uint8_t *px = mem + src->offset;
+        uint32_t n = src->width * src->height / 2, k;
+        double sum[4] = { 0, 0, 0, 0 }, ls = 0, lq = 0;
+        for (k = 0; k < n; k++) {
+            sum[0] += px[k * 4]; sum[1] += px[k * 4 + 1];
+            sum[2] += px[k * 4 + 2]; sum[3] += px[k * 4 + 3];
+            ls += px[k * 4] + px[k * 4 + 2];
+            lq += (double)px[k * 4] * px[k * 4] + (double)px[k * 4 + 2] * px[k * 4 + 2];
+        }
+        for (k = 0; k < 4; k++)
+            s_yuv_mean[k] = n ? sum[k] / n : 0;
+        ls /= 2.0 * n ? 2.0 * n : 1;
+        s_yuv_std = n ? sqrt(lq / (2.0 * n) - ls * ls) : 0;
+        s_yuv_va = src->offset;
+        s_yuv_fmt = src->color;
+        s_yuv_up++;
+    }
     t->hash = h;
     t->checked_frame = B.frame_no;
     t->last_used = B.frame_no;
@@ -3727,6 +3808,13 @@ static void vkb_present_frame(uint32_t va, uint32_t pitch, uint32_t w, uint32_t 
                         (double)s_stat_copies / frames,
                         (double)s_stat_hash_bytes / 1024.0 / frames,
                         (double)s_stat_vtx_bytes / 1024.0 / frames);
+                if (s_yuv_chk || s_yuv_up) {
+                    fprintf(stderr, "[VKB] YUV texture %08X fmt %02X: %u uploads, %u checks this second; "
+                            "last frame byte means %.0f %.0f %.0f %.0f, luma spread %.1f\n",
+                            s_yuv_va, s_yuv_fmt, s_yuv_up, s_yuv_chk, s_yuv_mean[0], s_yuv_mean[1],
+                            s_yuv_mean[2], s_yuv_mean[3], s_yuv_std);
+                    s_yuv_up = s_yuv_chk = 0;
+                }
                 if (s_ppool && s_pagg_n > 0) {
                     /* GPU time by colour-target size, largest first. */
                     int a, b, shown = 0;
