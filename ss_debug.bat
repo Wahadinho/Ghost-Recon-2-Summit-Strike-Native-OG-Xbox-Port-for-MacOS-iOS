@@ -1,0 +1,16 @@
+@echo off
+rem Summit Strike - debugging launcher (development builds).
+rem summitstrike.exe runs on its own; this starts the build in build\Release
+rem with the debugging keys on and the log in build\Release\run_debug.log:
+rem   F8 = mark the log ("I just saw a glitch")
+rem   F7 = cyan capture (frame + per-draw probe) -- can stall a mission load
+rem   F6 = audio capture (last 8 s, per mix group)
+rem Settings, saves, shader cache: %LOCALAPPDATA%\GhostRecon2SummitStrike
+cd /d "%~dp0build\Release"
+set RECOMP_DEBUG_KEYS=1
+rem Skip the intro movies (they lag until the XMV timing is fixed): the pad
+rem presses A at these ms marks. Delete this line to watch them.
+set RECOMP_PAD_SCRIPT=8000:a,10000:a,12000:a,14000:a,16000:a,18000:a,20000:a,23000:a
+summitstrike.exe > run_debug.log 2>&1
+echo Exit code: %ERRORLEVEL%  (log: %CD%\run_debug.log)
+pause

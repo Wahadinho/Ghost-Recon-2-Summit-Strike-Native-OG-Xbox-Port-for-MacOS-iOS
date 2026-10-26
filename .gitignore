@@ -1,0 +1,8 @@
+build/
+src/recomp/gen/
+*.log
+__pycache__/
+dist/
+docs/
+PLAN.md
+RECOMP_CONTEXT.md
