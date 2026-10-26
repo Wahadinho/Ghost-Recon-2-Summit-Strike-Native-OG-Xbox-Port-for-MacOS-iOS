@@ -271,6 +271,17 @@ static uint64_t s_stat_vtx_bytes;    /* vertex + index bytes copied for draws */
 static double s_stat_gpu_ms;            /* GPU time of the submissions, by timestamps */
 static VkQueryPool s_qpool;
 
+/* RECOMP_VK_PASS_TIMING=1: the GPU time of every render pass, by the size of
+ * its colour target, summed over the stats interval and printed with it. */
+#define PASS_TS_MAX 96
+static VkQueryPool s_ppool;
+static uint32_t s_pkey[VKB_FRAMES][PASS_TS_MAX];
+static int s_pn[VKB_FRAMES];
+static int s_popen;                         /* a pass's first stamp is written */
+typedef struct { uint32_t key; double ms; unsigned n; } PassAgg;
+static PassAgg s_pagg[48];
+static int s_pagg_n;
+
 /* ---------------------------------------------------------------------- */
 
 static int fail(const char *what, VkResult r)
@@ -397,6 +408,31 @@ static void begin_frame(void)
                                * B.c->props.limits.timestampPeriod / 1e6;
             f->ts_valid = 0;
         }
+        if (s_ppool && s_pn[B.fi] > 0) {
+            uint64_t ts[PASS_TS_MAX * 2];
+            int n = s_pn[B.fi], k, j;
+            if (vkGetQueryPoolResults(B.dev, s_ppool, (uint32_t)(B.fi * PASS_TS_MAX * 2),
+                                      (uint32_t)(n * 2), sizeof ts, ts, sizeof(uint64_t),
+                                      VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+                for (k = 0; k < n; k++) {
+                    double ms = (double)(ts[k * 2 + 1] - ts[k * 2])
+                              * B.c->props.limits.timestampPeriod / 1e6;
+                    for (j = 0; j < s_pagg_n && s_pagg[j].key != s_pkey[B.fi][k]; j++)
+                        ;
+                    if (j == s_pagg_n && s_pagg_n < 48) {
+                        s_pagg[j].key = s_pkey[B.fi][k];
+                        s_pagg[j].ms = 0;
+                        s_pagg[j].n = 0;
+                        s_pagg_n++;
+                    }
+                    if (j < s_pagg_n) {
+                        s_pagg[j].ms += ms;
+                        s_pagg[j].n++;
+                    }
+                }
+            }
+            s_pn[B.fi] = 0;
+        }
     }
     vkResetFences(B.dev, 1, &f->fence);
     for (i = 0; i < f->nstage; i++) {
@@ -417,6 +453,12 @@ static void begin_frame(void)
         vkCmdWriteTimestamp(f->cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s_qpool,
                             (uint32_t)(B.fi * 2));
     }
+    if (s_ppool) {
+        vkCmdResetQueryPool(f->cmd, s_ppool, (uint32_t)(B.fi * PASS_TS_MAX * 2),
+                            PASS_TS_MAX * 2);
+        s_pn[B.fi] = 0;
+        s_popen = 0;
+    }
 }
 
 static void end_rendering(void)
@@ -424,6 +466,12 @@ static void end_rendering(void)
     if (B.rendering) {
         vkCmdEndRendering(cur()->cmd);
         B.rendering = 0;
+        if (s_ppool && s_popen) {
+            vkCmdWriteTimestamp(cur()->cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_ppool,
+                                (uint32_t)(B.fi * PASS_TS_MAX * 2 + s_pn[B.fi] * 2 + 1));
+            s_pn[B.fi]++;
+            s_popen = 0;
+        }
     }
 }
 
@@ -633,6 +681,12 @@ static int bind_target(const Nv2aSurface *sf, uint32_t zeta_va)
         }
         ri.pDepthAttachment = &da;
         ri.pStencilAttachment = &da;
+    }
+    if (s_ppool && s_pn[B.fi] < PASS_TS_MAX) {
+        vkCmdWriteTimestamp(cur()->cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s_ppool,
+                            (uint32_t)(B.fi * PASS_TS_MAX * 2 + s_pn[B.fi] * 2));
+        s_pkey[B.fi][s_pn[B.fi]] = (c->iw << 16) | (c->ih & 0xFFFF);
+        s_popen = 1;
     }
     vkCmdBeginRendering(cur()->cmd, &ri);
     s_cmd_epoch++;
@@ -1891,6 +1945,11 @@ static int init(void)
         if (B.c->props.limits.timestampComputeAndGraphics
             && vkCreateQueryPool(B.dev, &qi, NULL, &s_qpool) != VK_SUCCESS)
             s_qpool = VK_NULL_HANDLE;
+        if (s_qpool && getenv("RECOMP_VK_PASS_TIMING")) {
+            qi.queryCount = VKB_FRAMES * PASS_TS_MAX * 2;
+            if (vkCreateQueryPool(B.dev, &qi, NULL, &s_ppool) != VK_SUCCESS)
+                s_ppool = VK_NULL_HANDLE;
+        }
     }
 
     pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -3570,6 +3629,26 @@ static void vkb_present_frame(uint32_t va, uint32_t pitch, uint32_t w, uint32_t 
                         (double)s_stat_copies / frames,
                         (double)s_stat_hash_bytes / 1024.0 / frames,
                         (double)s_stat_vtx_bytes / 1024.0 / frames);
+                if (s_ppool && s_pagg_n > 0) {
+                    /* GPU time by colour-target size, largest first. */
+                    int a, b, shown = 0;
+                    char line[400];
+                    int len = 0;
+                    for (a = 0; a < s_pagg_n; a++)
+                        for (b = a + 1; b < s_pagg_n; b++)
+                            if (s_pagg[b].ms > s_pagg[a].ms) {
+                                PassAgg t = s_pagg[a];
+                                s_pagg[a] = s_pagg[b];
+                                s_pagg[b] = t;
+                            }
+                    len = snprintf(line, sizeof line, "[VKB] GPU by pass target (ms a frame, passes a frame):");
+                    for (a = 0; a < s_pagg_n && shown < 7 && len < 330; a++, shown++)
+                        len += snprintf(line + len, sizeof line - len, " %ux%u %.2f (%.1f);",
+                                        s_pagg[a].key >> 16, s_pagg[a].key & 0xFFFF,
+                                        s_pagg[a].ms / frames, (double)s_pagg[a].n / frames);
+                    fprintf(stderr, "%s\n", line);
+                    s_pagg_n = 0;
+                }
                 {
                     /* New shaders and pipelines this second: each one is a
                      * stall on the frame that needed it. */
