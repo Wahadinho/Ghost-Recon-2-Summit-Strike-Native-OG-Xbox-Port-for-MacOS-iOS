@@ -1,3 +1,17 @@
 [
-  {"start": "0x0044C0B0", "name": "D3D_BlockOnTime", "file": "src/ss_d3d.c"}
+  {
+    "start": "0x0044C0B0",
+    "name": "D3D_BlockOnTime",
+    "file": "src/ss_d3d.c"
+  },
+  {
+    "start": "0x00462808",
+    "name": "D3DXMatrixPerspectiveOffCenterLH",
+    "file": "src/ss_widescreen.c"
+  },
+  {
+    "start": "0x001FCD50",
+    "name": "WrapAngle_MouseLook",
+    "file": "src/ss_mouse.c"
+  }
 ]

@@ -562,6 +562,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     g_xbox_mem_offset = xbox_GetMemoryOffset();
     printf("Xbox memory mapped. Offset: 0x%llX\n", (unsigned long long)g_xbox_mem_offset);
 
+    /* The camera's aspect ratio, before the first camera is made; the
+     * mouse's look (and its bring-up tools). */
+    {
+        extern void ss_widescreen_boot(void);
+        extern void ss_mouse_boot(void);
+        ss_widescreen_boot();
+        ss_mouse_boot();
+    }
+
     /* Bring up the emulated APU.
      *
      * Gated on the same variable that unmaps its registers, because the two
