@@ -8,7 +8,8 @@
 #ifndef SS_PORT_VERSION_H
 #define SS_PORT_VERSION_H
 
-#define PORT_VERSION        "1.0"
+#define PORT_VERSION        "1.1"
+#define PORT_VERSION_NUM    1,1,0,0    /* the same, for the exe's version resource */
 #define PORT_TOOLKIT_VERSION "ss-v1.0"
 
 #endif
