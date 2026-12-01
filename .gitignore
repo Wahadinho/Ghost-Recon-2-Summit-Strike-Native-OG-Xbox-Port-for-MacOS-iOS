@@ -1,0 +1,11 @@
+.DS_Store
+build-*/
+*.ipa
+*.xbe
+*.xmv
+*.xpr
+*.xwb
+*.xsb
+game/
+logs/
+SaveData/

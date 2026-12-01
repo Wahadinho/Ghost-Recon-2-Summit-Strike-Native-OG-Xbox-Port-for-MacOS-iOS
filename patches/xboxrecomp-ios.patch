@@ -1,0 +1,1146 @@
+diff --git a/src/apu/apu_core.c b/src/apu/apu_core.c
+index 9c0c559..ad25143 100644
+--- a/src/apu/apu_core.c
++++ b/src/apu/apu_core.c
+@@ -1164,6 +1164,35 @@ static void se_frame(MCPXAPUState *d)
+     memset(mixbins, 0, sizeof(mixbins));
+ 
+     mcpx_apu_vp_frame(d, mixbins);
++#if defined(__APPLE__)
++    {
++        #include <TargetConditionals.h>
++        #if TARGET_OS_IOS
++        static unsigned _acnt = 0;
++        if ((++_acnt % 300) == 0) {
++            const char *_h = getenv("HOME");
++            char _p[512];
++            if (_h) snprintf(_p, sizeof _p, "%s/Documents/missing_stuff.log", _h);
++            else snprintf(_p, sizeof _p, "missing_stuff.log");
++            FILE *_f = fopen(_p, "a");
++            if (_f) {
++                fprintf(_f, "[APU-MIXBINS t=%u] ", _acnt);
++                for (int _b = 0; _b < 32; _b++) {
++                    float _pk = 0.0f;
++                    for (int _s = 0; _s < 32; _s++) {
++                        float _v = mixbins[_b][_s];
++                        if (_v < 0) _v = -_v;
++                        if (_v > _pk) _pk = _v;
++                    }
++                    if (_pk > 0.001f) fprintf(_f, "bin%d=%.3f ", _b, _pk);
++                }
++                fprintf(_f, "\n");
++                fclose(_f);
++            }
++        }
++        #endif
++    }
++#endif
+     mcpx_apu_dsp_frame(d, mixbins);
+     mcpx_apu_monitor_frame(d);
+ 
+diff --git a/src/apu/apu_sdl2.c b/src/apu/apu_sdl2.c
+index 7eca83d..3ee5d30 100644
+--- a/src/apu/apu_sdl2.c
++++ b/src/apu/apu_sdl2.c
+@@ -83,6 +83,7 @@ int xa2_init(void)
+      * nothing reads in a headless run; keep the default handlers so Ctrl-C
+      * still ends the process. */
+     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
++    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");
+ 
+     /* Headless: no speakers unless the caller names a driver. Must be set
+      * before the audio subsystem starts; 0 keeps an existing value. */
+diff --git a/src/d3d/CMakeLists.txt b/src/d3d/CMakeLists.txt
+index bb42c28..fb9495d 100644
+--- a/src/d3d/CMakeLists.txt
++++ b/src/d3d/CMakeLists.txt
+@@ -17,6 +17,11 @@ if(WIN32)
+     # Offline smoke test for the pure format layer (no D3D11 device needed).
+     add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../tests/d3d8_smoke
+                      ${CMAKE_CURRENT_BINARY_DIR}/d3d8_smoke)
++elseif(IOS)
++    add_library(xbox_d3d8 STATIC
++        d3d8_ios_stub.c
++    )
++    target_link_libraries(xbox_d3d8 PUBLIC platform SDL2::SDL2)
+ else()
+     add_library(xbox_d3d8 STATIC
+         d3d8_gl.c
+diff --git a/src/input/CMakeLists.txt b/src/input/CMakeLists.txt
+index 6ae6fe0..18bf3ee 100644
+--- a/src/input/CMakeLists.txt
++++ b/src/input/CMakeLists.txt
+@@ -2,6 +2,7 @@
+ 
+ add_library(xbox_input STATIC
+     xinput_device.c
++    mkb_input.c
+     keyboard.c          # the key table and the one key map (every host)
+ )
+ 
+@@ -12,7 +13,9 @@ if(WIN32)
+     target_sources(xbox_input PRIVATE mkb_input.c)
+     target_link_libraries(xbox_input PUBLIC platform xinput)
+ else()
++    if(NOT TARGET SDL2::SDL2)
+     find_package(SDL2 REQUIRED)
++endif()
+     # The SDL window's key and focus events into that table.
+     target_sources(xbox_input PRIVATE keyboard_sdl.c)
+     target_link_libraries(xbox_input PUBLIC platform SDL2::SDL2)
+diff --git a/src/input/keyboard.c b/src/input/keyboard.c
+index 0781bb1..2b3da11 100644
+--- a/src/input/keyboard.c
++++ b/src/input/keyboard.c
+@@ -55,24 +55,20 @@ const xbox_key_row xbox_key_map[] = {
+     { "Right arrow",     { XBOX_VK_RIGHT },  XBOX_KEY_BUTTON, XBOX_GAMEPAD_DPAD_RIGHT,  0, "D-pad right" },
+     { "Enter",           { XBOX_VK_RETURN }, XBOX_KEY_BUTTON, XBOX_GAMEPAD_START,       0, "START" },
+     { "Backspace",       { XBOX_VK_BACK },   XBOX_KEY_BUTTON, XBOX_GAMEPAD_BACK,        0, "BACK" },
+-    { "Shift",           { XBOX_VK_SHIFT },  XBOX_KEY_BUTTON, XBOX_GAMEPAD_LEFT_THUMB,  0, "Left stick click" },
+-    { "Ctrl",            { XBOX_VK_CONTROL },XBOX_KEY_BUTTON, XBOX_GAMEPAD_RIGHT_THUMB, 0, "Right stick click" },
+-    { "Z",               { 'Z' },            XBOX_KEY_ANALOG, XBOX_BUTTON_A,            0, "A" },
+-    { "X",               { 'X' },            XBOX_KEY_ANALOG, XBOX_BUTTON_B,            0, "B" },
+-    { "C",               { 'C' },            XBOX_KEY_ANALOG, XBOX_BUTTON_X,            0, "X" },
+-    { "V",               { 'V' },            XBOX_KEY_ANALOG, XBOX_BUTTON_Y,            0, "Y" },
+-    { "Q",               { 'Q' },            XBOX_KEY_ANALOG, XBOX_BUTTON_WHITE,        0, "White" },
+-    { "E",               { 'E' },            XBOX_KEY_ANALOG, XBOX_BUTTON_BLACK,        0, "Black" },
+-    { "1",               { '1' },            XBOX_KEY_ANALOG, XBOX_BUTTON_LTRIGGER,     0, "Left trigger" },
+-    { "3",               { '3' },            XBOX_KEY_ANALOG, XBOX_BUTTON_RTRIGGER,     0, "Right trigger" },
++    { "Shift or F",      { XBOX_VK_SHIFT, 'F' }, XBOX_KEY_BUTTON, XBOX_GAMEPAD_LEFT_THUMB,  0, "Left stick click (Action)" },
++    { "Ctrl",            { XBOX_VK_CONTROL },     XBOX_KEY_BUTTON, XBOX_GAMEPAD_RIGHT_THUMB, 0, "Right stick click (Zoom)" },
++    { "Z or R",          { 'Z', 'R' },       XBOX_KEY_ANALOG, XBOX_BUTTON_A,            0, "A (Confirm / Reload)" },
++    { "X or Backspace",  { 'X', XBOX_VK_BACK },XBOX_KEY_ANALOG, XBOX_BUTTON_B,            0, "B (Back / Inventory)" },
++    { "C",               { 'C' },                 XBOX_KEY_ANALOG, XBOX_BUTTON_X,            0, "X (Vision)" },
++    { "V",               { 'V' },                 XBOX_KEY_ANALOG, XBOX_BUTTON_Y,            0, "Y (Order)" },
++    { "Q",               { 'Q' },                 XBOX_KEY_ANALOG, XBOX_BUTTON_WHITE,        0, "White" },
++    { "E",               { 'E' },                 XBOX_KEY_ANALOG, XBOX_BUTTON_BLACK,        0, "Black" },
++    { "1 or M",          { '1', 'M' },       XBOX_KEY_ANALOG, XBOX_BUTTON_LTRIGGER,     0, "Left trigger (Map)" },
++    { "3 or Space",      { '3', 0x20 },         XBOX_KEY_ANALOG, XBOX_BUTTON_RTRIGGER,     0, "Right trigger (Fire)" },
+     { "W or keypad 8",   { 'W', XBOX_VK_NUMPAD8 }, XBOX_KEY_AXIS, XBOX_KEY_LY, +1, "Left stick up" },
+     { "S or keypad 2",   { 'S', XBOX_VK_NUMPAD2 }, XBOX_KEY_AXIS, XBOX_KEY_LY, -1, "Left stick down" },
+     { "A or keypad 4",   { 'A', XBOX_VK_NUMPAD4 }, XBOX_KEY_AXIS, XBOX_KEY_LX, -1, "Left stick left" },
+     { "D or keypad 6",   { 'D', XBOX_VK_NUMPAD6 }, XBOX_KEY_AXIS, XBOX_KEY_LX, +1, "Left stick right" },
+-    { "I",               { 'I' },            XBOX_KEY_AXIS,   XBOX_KEY_RY,             +1, "Right stick up" },
+-    { "K",               { 'K' },            XBOX_KEY_AXIS,   XBOX_KEY_RY,             -1, "Right stick down" },
+-    { "J",               { 'J' },            XBOX_KEY_AXIS,   XBOX_KEY_RX,             -1, "Right stick left" },
+-    { "L",               { 'L' },            XBOX_KEY_AXIS,   XBOX_KEY_RX,             +1, "Right stick right" },
+ };
+ const size_t xbox_key_map_count = sizeof xbox_key_map / sizeof xbox_key_map[0];
+ 
+@@ -82,42 +78,65 @@ static int row_held(const xbox_key_row *r)
+         || (r->vk[1] && xbox_FramebufferKeyDown(r->vk[1]));
+ }
+ 
++extern int mkb_binding(int action, int slot);
++/* MKB action enum order matches mkb_input.h */
++enum {
++    KBD_MKB_A = 0, KBD_MKB_B, KBD_MKB_X, KBD_MKB_Y,
++    KBD_MKB_BLACK, KBD_MKB_WHITE, KBD_MKB_LTRIGGER, KBD_MKB_RTRIGGER,
++    KBD_MKB_START, KBD_MKB_BACK, KBD_MKB_LTHUMB, KBD_MKB_RTHUMB,
++    KBD_MKB_DPAD_UP, KBD_MKB_DPAD_DOWN, KBD_MKB_DPAD_LEFT, KBD_MKB_DPAD_RIGHT,
++    KBD_MKB_MOVE_UP, KBD_MKB_MOVE_DOWN, KBD_MKB_MOVE_LEFT, KBD_MKB_MOVE_RIGHT,
++    KBD_MKB_LOOK_UP, KBD_MKB_LOOK_DOWN, KBD_MKB_LOOK_LEFT, KBD_MKB_LOOK_RIGHT
++};
++
++static int kbd_mkb_held(int action)
++{
++    for (int sl = 0; sl < 2; sl++) {
++        int code = mkb_binding(action, sl);
++        if (code <= 0 || code >= 256) continue;
++        /* Normalize LSHIFT/RSHIFT -> VK_SHIFT (0x10), LCTRL/RCTRL -> VK_CONTROL (0x11) */
++        if (code == 0xA0 || code == 0xA1) { if (xbox_FramebufferKeyDown(0x10) || xbox_FramebufferKeyDown(code)) return 1; }
++        else if (code == 0xA2 || code == 0xA3) { if (xbox_FramebufferKeyDown(0x11) || xbox_FramebufferKeyDown(code)) return 1; }
++        else if (code == 0xA4 || code == 0xA5) { if (xbox_FramebufferKeyDown(0x12) || xbox_FramebufferKeyDown(code)) return 1; }
++        else if (xbox_FramebufferKeyDown(code)) return 1;
++    }
++    return 0;
++}
++
+ void xbox_InputKeyboardState(XBOX_INPUT_STATE *out)
+ {
+     static DWORD packet;
+-    /* Per thumb axis, whether a key holds it each way: a digital key means
+-     * full deflection, and opposite keys together cancel. */
+-    int pos[4] = { 0, 0, 0, 0 }, neg[4] = { 0, 0, 0, 0 }, axis[4];
+-
+     memset(out, 0, sizeof *out);
+-    for (size_t i = 0; i < xbox_key_map_count; i++) {
+-        const xbox_key_row *r = &xbox_key_map[i];
+-        if (!row_held(r))
+-            continue;
+-        switch (r->kind) {
+-        case XBOX_KEY_BUTTON:
+-            out->Gamepad.wButtons |= r->target;
+-            break;
+-        case XBOX_KEY_ANALOG:
+-            /* Analog on the console, so a key is 255 rather than a flag --
+-             * a title that reads these as a pressure never sees a press if
+-             * they are 1. */
+-            out->Gamepad.bAnalogButtons[r->target] = 255;
+-            break;
+-        case XBOX_KEY_AXIS:
+-            if (r->sign > 0) pos[r->target] = 1; else neg[r->target] = 1;
+-            break;
+-        }
+-    }
+-    for (int a = 0; a < 4; a++)
+-        axis[a] = (pos[a] - neg[a]) * 32767;
+-    out->Gamepad.sThumbLX = (SHORT)axis[XBOX_KEY_LX];
+-    out->Gamepad.sThumbLY = (SHORT)axis[XBOX_KEY_LY];
+-    out->Gamepad.sThumbRX = (SHORT)axis[XBOX_KEY_RX];
+-    out->Gamepad.sThumbRY = (SHORT)axis[XBOX_KEY_RY];
+ 
+-    /* The title's input layer looks for button edges, so the packet number
+-     * has to move whenever the state does or a press is never noticed. */
++    /* Read live bindings from port_controls / F1 menu (gr2.ini) */
++    if (kbd_mkb_held(KBD_MKB_START))      out->Gamepad.wButtons |= XBOX_GAMEPAD_START;
++    if (kbd_mkb_held(KBD_MKB_BACK))       out->Gamepad.wButtons |= XBOX_GAMEPAD_BACK;
++    if (kbd_mkb_held(KBD_MKB_LTHUMB))     out->Gamepad.wButtons |= XBOX_GAMEPAD_LEFT_THUMB;
++    if (kbd_mkb_held(KBD_MKB_RTHUMB))     out->Gamepad.wButtons |= XBOX_GAMEPAD_RIGHT_THUMB;
++    if (kbd_mkb_held(KBD_MKB_DPAD_UP))    out->Gamepad.wButtons |= XBOX_GAMEPAD_DPAD_UP;
++    if (kbd_mkb_held(KBD_MKB_DPAD_DOWN))  out->Gamepad.wButtons |= XBOX_GAMEPAD_DPAD_DOWN;
++    if (kbd_mkb_held(KBD_MKB_DPAD_LEFT))  out->Gamepad.wButtons |= XBOX_GAMEPAD_DPAD_LEFT;
++    if (kbd_mkb_held(KBD_MKB_DPAD_RIGHT)) out->Gamepad.wButtons |= XBOX_GAMEPAD_DPAD_RIGHT;
++
++    if (kbd_mkb_held(KBD_MKB_A))          out->Gamepad.bAnalogButtons[XBOX_BUTTON_A] = 255;
++    if (kbd_mkb_held(KBD_MKB_B))          out->Gamepad.bAnalogButtons[XBOX_BUTTON_B] = 255;
++    if (kbd_mkb_held(KBD_MKB_X))          out->Gamepad.bAnalogButtons[XBOX_BUTTON_X] = 255;
++    if (kbd_mkb_held(KBD_MKB_Y))          out->Gamepad.bAnalogButtons[XBOX_BUTTON_Y] = 255;
++    if (kbd_mkb_held(KBD_MKB_BLACK))      out->Gamepad.bAnalogButtons[XBOX_BUTTON_BLACK] = 255;
++    if (kbd_mkb_held(KBD_MKB_WHITE))      out->Gamepad.bAnalogButtons[XBOX_BUTTON_WHITE] = 255;
++    if (kbd_mkb_held(KBD_MKB_LTRIGGER))   out->Gamepad.bAnalogButtons[XBOX_BUTTON_LTRIGGER] = 255;
++    if (kbd_mkb_held(KBD_MKB_RTRIGGER))   out->Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] = 255;
++
++    int mx = kbd_mkb_held(KBD_MKB_MOVE_RIGHT) - kbd_mkb_held(KBD_MKB_MOVE_LEFT);
++    int my = kbd_mkb_held(KBD_MKB_MOVE_UP)    - kbd_mkb_held(KBD_MKB_MOVE_DOWN);
++    out->Gamepad.sThumbLX = (SHORT)(mx * 32767);
++    out->Gamepad.sThumbLY = (SHORT)(my * 32767);
++
++    int lx = kbd_mkb_held(KBD_MKB_LOOK_RIGHT) - kbd_mkb_held(KBD_MKB_LOOK_LEFT);
++    int ly = kbd_mkb_held(KBD_MKB_LOOK_UP)    - kbd_mkb_held(KBD_MKB_LOOK_DOWN);
++    out->Gamepad.sThumbRX = (SHORT)(lx * 32767);
++    out->Gamepad.sThumbRY = (SHORT)(ly * 32767);
++
+     out->dwPacketNumber = ++packet;
+ }
+ 
+diff --git a/src/input/keyboard_sdl.c b/src/input/keyboard_sdl.c
+index 4c323d9..0383353 100644
+--- a/src/input/keyboard_sdl.c
++++ b/src/input/keyboard_sdl.c
+@@ -31,6 +31,8 @@ int xbox_InputSdlKeyToVk(int key)
+     case SDLK_RETURN:
+     case SDLK_KP_ENTER:  return XBOX_VK_RETURN;   /* both, as Win32 reports */
+     case SDLK_BACKSPACE: return XBOX_VK_BACK;
++    case SDLK_ESCAPE:    return 0x1B;
++    case SDLK_SPACE:     return 0x20;
+     case SDLK_LSHIFT:
+     case SDLK_RSHIFT:    return XBOX_VK_SHIFT;
+     case SDLK_LCTRL:
+@@ -43,6 +45,20 @@ int xbox_InputSdlKeyToVk(int key)
+     case SDLK_KP_4:      return XBOX_VK_NUMPAD4;
+     case SDLK_KP_6:      return XBOX_VK_NUMPAD6;
+     case SDLK_KP_8:      return XBOX_VK_NUMPAD8;
++    case SDLK_TAB:       return 0x09;
++    case SDLK_LALT:
++    case SDLK_RALT:      return 0x12;
++    case SDLK_MINUS:     return 0xBD;
++    case SDLK_EQUALS:    return 0xBB;
++    case SDLK_LEFTBRACKET:  return 0xDB;
++    case SDLK_RIGHTBRACKET: return 0xDD;
++    case SDLK_SEMICOLON: return 0xBA;
++    case SDLK_QUOTE:     return 0xDE;
++    case SDLK_BACKQUOTE: return 0xC0;
++    case SDLK_COMMA:     return 0xBC;
++    case SDLK_PERIOD:    return 0xBE;
++    case SDLK_SLASH:     return 0xBF;
++    case SDLK_BACKSLASH: return 0xDC;
+     }
+     return 0;
+ }
+@@ -96,6 +112,10 @@ void xbox_InputSdlEvent(const SDL_Event *ev)
+         if (vk)
+             xbox_InputKeySet(vk, 0);
+         return;
++    case SDL_CONTROLLERDEVICEADDED:
++    case SDL_JOYDEVICEADDED:
++        { extern void xbox_InputInit(void); xbox_InputInit(); }
++        return;
+     case SDL_WINDOWEVENT:
+         /* SDL sends keys only to the focused window, so there is no focus
+          * check on the way in; on the way out a held key would stay held
+diff --git a/src/input/mkb_input.c b/src/input/mkb_input.c
+index 876c00b..42213c3 100644
+--- a/src/input/mkb_input.c
++++ b/src/input/mkb_input.c
+@@ -1,3 +1,8 @@
++#include <pthread.h>
++#include <stdarg.h>
++#if !defined(_WIN32) || defined(__APPLE__)
++#include <SDL.h>
++#endif
+ /*
+  * mkb_input.c -- mouse + keyboard as a virtual Xbox gamepad.
+  *
+@@ -202,6 +207,52 @@ void mkb_bindings_default(void)
+     memcpy((void *)s_bind, k_def, sizeof k_def);
+ }
+ 
++#if !defined(_WIN32) || defined(__APPLE__)
++static int sdl_scancode_to_vk(SDL_Scancode sc)
++{
++    if (sc >= SDL_SCANCODE_A && sc <= SDL_SCANCODE_Z) return 'A' + (sc - SDL_SCANCODE_A);
++    if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_9) return '1' + (sc - SDL_SCANCODE_1);
++    if (sc == SDL_SCANCODE_0) return '0';
++    if (sc >= SDL_SCANCODE_F1 && sc <= SDL_SCANCODE_F12) return 0x70 + (sc - SDL_SCANCODE_F1);
++    switch (sc) {
++    case SDL_SCANCODE_RETURN: return 0x0D;
++    case SDL_SCANCODE_ESCAPE: return 0x1B;
++    case SDL_SCANCODE_BACKSPACE: return 0x08;
++    case SDL_SCANCODE_TAB: return 0x09;
++    case SDL_SCANCODE_SPACE: return 0x20;
++    case SDL_SCANCODE_LSHIFT: return 0xA0;
++    case SDL_SCANCODE_RSHIFT: return 0xA1;
++    case SDL_SCANCODE_LCTRL: return 0xA2;
++    case SDL_SCANCODE_RCTRL: return 0xA3;
++    case SDL_SCANCODE_LALT: return 0xA4;
++    case SDL_SCANCODE_RALT: return 0xA5;
++    case SDL_SCANCODE_UP: return 0x26;
++    case SDL_SCANCODE_DOWN: return 0x28;
++    case SDL_SCANCODE_LEFT: return 0x25;
++    case SDL_SCANCODE_RIGHT: return 0x27;
++    case SDL_SCANCODE_INSERT: return 0x2D;
++    case SDL_SCANCODE_DELETE: return 0x2E;
++    case SDL_SCANCODE_HOME: return 0x24;
++    case SDL_SCANCODE_END: return 0x23;
++    case SDL_SCANCODE_PAGEUP: return 0x21;
++    case SDL_SCANCODE_PAGEDOWN: return 0x22;
++    case SDL_SCANCODE_MINUS: return 0xBD;
++    case SDL_SCANCODE_EQUALS: return 0xBB;
++    case SDL_SCANCODE_LEFTBRACKET: return 0xDB;
++    case SDL_SCANCODE_RIGHTBRACKET: return 0xDD;
++    case SDL_SCANCODE_SEMICOLON: return 0xBA;
++    case SDL_SCANCODE_APOSTROPHE: return 0xDE;
++    case SDL_SCANCODE_GRAVE: return 0xC0;
++    case SDL_SCANCODE_COMMA: return 0xBC;
++    case SDL_SCANCODE_PERIOD: return 0xBE;
++    case SDL_SCANCODE_SLASH: return 0xBF;
++    case SDL_SCANCODE_BACKSLASH: return 0xDC;
++    default: return 0;
++    }
++}
++
++#endif
++
+ void mkb_input_name(int code, char *buf, int size)
+ {
+     static const char *const k_mouse[] = {
+@@ -217,6 +268,7 @@ void mkb_input_name(int code, char *buf, int size)
+         snprintf(buf, size, "%s", k_mouse[code - MKB_MOUSE_LEFT]);
+         return;
+     }
++#if defined(_WIN32) && !defined(__APPLE__)
+     if (code > 0 && code < 256) {
+         /* The layout's own name (localised, as Windows shows it). The
+          * extended bit picks the navigation block over the keypad and the
+@@ -535,6 +587,190 @@ static void mkb_manage_cursor(int capture)
+ 
+ /* Drop everything accumulated: what was moved or pressed while the pad
+  * was not being read must not arrive all at once afterwards. */
++#else
++    if (code > 0 && code < 256) {
++        for (int sc = 0; sc < SDL_NUM_SCANCODES; sc++) {
++            if (sdl_scancode_to_vk((SDL_Scancode)sc) == code) {
++                const char *kn = SDL_GetScancodeName((SDL_Scancode)sc);
++                if (kn && *kn) { snprintf(buf, size, "%s", kn); return; }
++            }
++        }
++    }
++    snprintf(buf, size, "Key 0x%02X", code);
++}
++
++static volatile LONG s_dx, s_dy, s_wheel, s_mouse_down, s_mouse_latch;
++static volatile unsigned char s_vk_down[256];
++static volatile LONG s_vk_latch[8];
++static volatile LONG s_active = 1, s_thread_up = 1, s_suspended = 0;
++static volatile LONG s_cap_state = 0, s_cap_code = 0;
++
++static volatile LONG s_sdl_focused = 1, s_want_capture = 0, s_cur_capture = 0;
++static void sdl_pump_mkb(void);
++static pthread_mutex_t s_clog_mtx = PTHREAD_MUTEX_INITIALIZER;
++void ctrl_log(const char *fmt, ...)
++{
++    pthread_mutex_lock(&s_clog_mtx);
++    static FILE *cf = NULL;
++    if (!cf) {
++        const char *home = getenv("HOME");
++        char path[1024];
++        if (home) snprintf(path, sizeof path, "%s/Documents/controls_debug.log", home);
++        else snprintf(path, sizeof path, "controls_debug.log");
++        cf = fopen(path, "w");
++    }
++    if (cf) {
++        va_list ap;
++        va_start(ap, fmt);
++        vfprintf(cf, fmt, ap);
++        va_end(ap);
++        fflush(cf);
++    }
++    pthread_mutex_unlock(&s_clog_mtx);
++}
++
++void mkb_add_touch_look(long dx, long dy)
++{
++    if (!s_suspended) {
++        __sync_fetch_and_add(&s_dx, (LONG)dx);
++        __sync_fetch_and_add(&s_dy, (LONG)dy);
++    }
++}
++
++void mkb_set_vk(int vk, int down)
++{
++    if (vk > 0 && vk < 255) {
++        if (down) {
++            if (!s_vk_down[vk])
++                s_vk_latch[vk >> 5] |= (LONG)(1UL << (vk & 31));
++            s_vk_down[vk] = 1;
++        } else {
++            s_vk_down[vk] = 0;
++        }
++    }
++}
++
++void mkb_sdl_event(const SDL_Event *ev)
++{
++    if (!ev) return;
++    if (ev->type == SDL_KEYDOWN && !ev->key.repeat) {
++        int vk = sdl_scancode_to_vk(ev->key.keysym.scancode);
++        if (vk > 0 && vk < 255) {
++            s_vk_down[vk] = 1;
++            s_vk_latch[vk >> 5] |= (LONG)(1UL << (vk & 31));
++            if (s_cap_state == 2) { s_cap_code = vk; s_cap_state = 3; }
++        }
++    } else if (ev->type == SDL_KEYUP) {
++        int vk = sdl_scancode_to_vk(ev->key.keysym.scancode);
++        if (vk > 0 && vk < 255)
++            s_vk_down[vk] = 0;
++    } else if (ev->type == SDL_MOUSEBUTTONDOWN) {
++        int bit = 0, code = 0;
++        if (ev->button.button == SDL_BUTTON_LEFT)   { bit = 1; code = MKB_MOUSE_LEFT; }
++        if (ev->button.button == SDL_BUTTON_RIGHT)  { bit = 2; code = MKB_MOUSE_RIGHT; }
++        if (ev->button.button == SDL_BUTTON_MIDDLE) { bit = 4; code = MKB_MOUSE_MIDDLE; }
++        if (bit) {
++            s_mouse_down |= bit;
++            s_mouse_latch |= bit;
++            if (s_cap_state == 2) { s_cap_code = code; s_cap_state = 3; }
++        }
++    } else if (ev->type == SDL_MOUSEBUTTONUP) {
++        int bit = 0;
++        if (ev->button.button == SDL_BUTTON_LEFT)   bit = 1;
++        if (ev->button.button == SDL_BUTTON_RIGHT)  bit = 2;
++        if (ev->button.button == SDL_BUTTON_MIDDLE) bit = 4;
++        if (bit) s_mouse_down &= ~bit;
++        if (s_cap_state == 1) s_cap_state = 2;
++    } else if (ev->type == SDL_MOUSEMOTION) {
++        s_dx += ev->motion.xrel;
++        s_dy += ev->motion.yrel;
++    } else if (ev->type == SDL_MOUSEWHEEL) {
++        s_wheel += ev->wheel.y;
++    }
++}
++
++void mkb_sdl_pump_main(void)
++{
++    s_sdl_focused = 1;
++    sdl_pump_mkb();
++    {
++        LONG wc = s_suspended ? 0 : s_want_capture;
++        if (wc != s_cur_capture) {
++            SDL_SetRelativeMouseMode(wc ? SDL_TRUE : SDL_FALSE);
++            if (!wc) SDL_ShowCursor(SDL_ENABLE);
++            s_cur_capture = wc;
++        }
++    }
++}
++
++static void sdl_pump_mkb(void)
++{
++    int nkeys = 0;
++    const Uint8 *ks = SDL_GetKeyboardState(&nkeys);
++    unsigned char new_vk[256] = {0};
++    for (int sc = 0; sc < nkeys; sc++) {
++        if (ks[sc]) {
++            int vk = sdl_scancode_to_vk((SDL_Scancode)sc);
++            if (vk > 0 && vk < 255) {
++                new_vk[vk] = 1;
++                if (!s_vk_down[vk]) {
++                    if (s_cap_state == 2) { s_cap_code = vk; s_cap_state = 3; }
++                    s_vk_latch[vk >> 5] |= (LONG)(1UL << (vk & 31));
++                }
++            }
++        }
++    }
++    int any = 0;
++    for (int i = 1; i < 255; i++) { if (new_vk[i]) s_vk_down[i] = 1; any |= s_vk_down[i]; }
++    int rx = 0, ry = 0;
++    Uint32 mb = SDL_GetRelativeMouseState(&rx, &ry);
++    s_dx += rx; s_dy += ry;
++    LONG md = 0;
++    if (mb & SDL_BUTTON(SDL_BUTTON_LEFT))   md |= 1;
++    if (mb & SDL_BUTTON(SDL_BUTTON_RIGHT))  md |= 2;
++    if (mb & SDL_BUTTON(SDL_BUTTON_MIDDLE)) md |= 4;
++    if (mb & SDL_BUTTON(SDL_BUTTON_X1))     md |= 8;
++    if (mb & SDL_BUTTON(SDL_BUTTON_X2))     md |= 16;
++    LONG pressed = md & ~s_mouse_down;
++    if (pressed && s_cap_state == 2) {
++        for (int b = 0; b < 5; b++) if (pressed & (1 << b)) { s_cap_code = MKB_MOUSE_LEFT + b; s_cap_state = 3; break; }
++    }
++    s_mouse_latch |= pressed;
++    s_mouse_down = md;
++    if (s_cap_state == 1 && !any && !md) s_cap_state = 2;
++}
++
++void mkb_capture_begin(void) { s_cap_code = 0; s_cap_state = s_mouse_down ? 1 : 2; }
++void mkb_capture_cancel(void) { s_cap_code = 0; s_cap_state = 0; }
++int mkb_capture_result(void) {
++    /* pumped on main thread via mkb_sdl_pump_main() */
++    if (s_cap_state == 1 || s_cap_state == 2) return -1;
++    if (s_cap_state == 3) { s_cap_state = 0; return (int)s_cap_code; }
++    return 0;
++}
++int mkb_enabled(void) {
++    static int on = -1;
++    if (on < 0) {
++        const char *v = getenv("RECOMP_MKB");
++        on = v && *v && *v != '0';
++        if (on) {
++            int a, sl, any = 0;
++            for (a = 0; a < MKB_ACTION_COUNT; a++) for (sl = 0; sl < MKB_SLOTS; sl++) any |= s_bind[a][sl];
++            if (!any) mkb_bindings_default();
++            mkb_load_config();
++        }
++    }
++    return on;
++}
++static int game_is_foreground(void) {
++    return (int)s_sdl_focused;
++}
++static void mkb_manage_cursor(int capture) {
++    s_want_capture = capture ? 1 : 0;
++}
++#define ClipCursor(x) ((void)0)
++#endif
++
+ /* ---- direct look ----
+  * A title hook that turns the view itself (the game's own yaw and pitch,
+  * not the right stick) takes the mouse's travel here, once a frame. While
+@@ -650,6 +886,10 @@ static int action_pressed(const PollInputs *in, int action)
+ 
+ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
+ {
++    if (!s_bind[0][0]) {
++        extern void port_controls_defaults(void);
++        port_controls_defaults();
++    }
+     static const BYTE k_analog[] = {        /* MKB_A..MKB_RTRIGGER */
+         XBOX_BUTTON_A, XBOX_BUTTON_B, XBOX_BUTTON_X, XBOX_BUTTON_Y,
+         XBOX_BUTTON_BLACK, XBOX_BUTTON_WHITE,
+@@ -829,6 +1069,15 @@ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
+     /* Edge detection: a title polling for changes ignores a state whose
+      * packet number did not move. */
+     if (any)
+-        pState->dwPacketNumber = ++packet;
++        pState->dwPacketNumber += (++packet);
++    {
++        static WORD prev_w = 0; static BYTE prev_a = 0;
++        if (pState->Gamepad.wButtons != prev_w || pState->Gamepad.bAnalogButtons[0] != prev_a) {
++            prev_w = pState->Gamepad.wButtons; prev_a = pState->Gamepad.bAnalogButtons[0];
++            ctrl_log("[MKB-MERGE] wButtons=0x%04X A=%u B=%u LX=%d LY=%d\n",
++                     prev_w, prev_a, pState->Gamepad.bAnalogButtons[1],
++                     pState->Gamepad.sThumbLX, pState->Gamepad.sThumbLY);
++        }
++    }
+     return any;
+ }
+diff --git a/src/input/xinput_device.c b/src/input/xinput_device.c
+index 5975014..0b8775c 100644
+--- a/src/input/xinput_device.c
++++ b/src/input/xinput_device.c
+@@ -15,6 +15,40 @@
+ #include "mkb_input.h"
+ #include <stdlib.h>
+ #include <string.h>
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#if TARGET_OS_IOS
++extern int ios_vpad_active(void);
++extern void ios_vpad_fill_state(uint8_t state[16]);
++static int ios_vpad_merge(XBOX_INPUT_STATE *pState)
++{
++    if (!ios_vpad_active()) return 0;
++    uint8_t raw[16];
++    ios_vpad_fill_state(raw);
++    uint16_t btns; uint8_t lt, rt; int16_t lx, ly, rx, ry;
++    memcpy(&btns, raw + 4, 2);
++    lt = raw[6]; rt = raw[7];
++    memcpy(&lx, raw + 8, 2); memcpy(&ly, raw + 10, 2);
++    memcpy(&rx, raw + 12, 2); memcpy(&ry, raw + 14, 2);
++    pState->Gamepad.wButtons |= (btns & 0x03FF);
++    if (btns & 0x1000) pState->Gamepad.bAnalogButtons[XBOX_BUTTON_A] = 255;
++    if (btns & 0x2000) pState->Gamepad.bAnalogButtons[XBOX_BUTTON_B] = 255;
++    if (btns & 0x4000) pState->Gamepad.bAnalogButtons[XBOX_BUTTON_X] = 255;
++    if (btns & 0x8000) pState->Gamepad.bAnalogButtons[XBOX_BUTTON_Y] = 255;
++    if (btns & 0x0100) pState->Gamepad.bAnalogButtons[XBOX_BUTTON_WHITE] = 255;
++    if (btns & 0x0200) pState->Gamepad.bAnalogButtons[XBOX_BUTTON_BLACK] = 255;
++    if (lt > pState->Gamepad.bAnalogButtons[XBOX_BUTTON_LTRIGGER]) pState->Gamepad.bAnalogButtons[XBOX_BUTTON_LTRIGGER] = lt;
++    if (rt > pState->Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER]) pState->Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] = rt;
++    if (abs(lx) > abs(pState->Gamepad.sThumbLX)) pState->Gamepad.sThumbLX = lx;
++    if (abs(ly) > abs(pState->Gamepad.sThumbLY)) pState->Gamepad.sThumbLY = ly;
++    if (abs(rx) > abs(pState->Gamepad.sThumbRX)) pState->Gamepad.sThumbRX = rx;
++    if (abs(ry) > abs(pState->Gamepad.sThumbRY)) pState->Gamepad.sThumbRY = ry;
++    return 1;
++}
++#endif
++#endif
++
++
+ 
+ /* Merge the keyboard on top of a pad on port 0 rather than only standing in
+  * for a missing one.
+@@ -123,8 +157,11 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+     pState->Gamepad.sThumbRX = xi_state.Gamepad.sThumbRX;
+     pState->Gamepad.sThumbRY = xi_state.Gamepad.sThumbRY;
+ 
+-    if (dwPort == 0)
++    if (dwPort == 0) {
++        extern int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState);
+         keyboard_merge(pState);
++        mkb_merge(0, pState);
++    }
+ 
+     /* Mouse+keyboard merges on top of a real pad too: the mouse owns the
+      * aim stick while it is moving, WASD owns movement while held. */
+@@ -221,9 +258,14 @@ void xbox_InputInit(void)
+     /* Keep the default SIGINT/SIGTERM: SDL would turn them into an SDL_QUIT
+      * that nothing reads without a window, and Ctrl-C would stop working. */
+     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
++#if defined(__APPLE__) && TARGET_OS_IOS
++    /* LiquidGlassGamepad provides touch controls via UIKit; avoid background CoreBluetooth/Haptics init */
++    g_controller_connected[0] = TRUE;
++#else
+     if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER))
+         SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+     open_controllers();
++#endif
+ }
+ 
+ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+@@ -234,8 +276,22 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+     SDL_GameController *c = g_pads[dwPort];
+     if (!c || !SDL_GameControllerGetAttached(c)) {
+         g_controller_connected[dwPort] = FALSE;
+-        if (dwPort == 0 && xbox_InputKeyboardPoll(pState))
++        if (dwPort == 0) {
++            extern int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState);
++            memset(pState, 0, sizeof(XBOX_INPUT_STATE));
++            int ok = xbox_InputKeyboardPoll(pState);
++            extern int mkb_enabled(void);
++            int mkb_ok = mkb_merge(0, pState);
++#if defined(__APPLE__) && TARGET_OS_IOS
++            memset(pState, 0, sizeof(XBOX_INPUT_STATE));
++            ios_vpad_merge(pState);
++            g_controller_connected[0] = TRUE;
++            pState->dwPacketNumber = ++g_packet[0];
+             return ERROR_SUCCESS;
++#endif
++            if (mkb_ok || ok || mkb_enabled())
++                return ERROR_SUCCESS;
++        }
+         return ERROR_DEVICE_NOT_CONNECTED;
+     }
+ 
+diff --git a/src/kernel/CMakeLists.txt b/src/kernel/CMakeLists.txt
+index 4130985..b36fe56 100644
+--- a/src/kernel/CMakeLists.txt
++++ b/src/kernel/CMakeLists.txt
+@@ -46,6 +46,8 @@ if(WIN32)
+     # platform is an INTERFACE target on Windows: it contributes the src/
+     # include path that "platform/xbox_winnt.h" resolves against.
+     target_link_libraries(xbox_kernel PUBLIC platform kernel32 bcrypt winmm)
++elseif(IOS)
++    target_link_libraries(xbox_kernel PUBLIC platform)
+ else()
+     # Linux: platform layer (POSIX host primitives) + OpenSSL for crypto.
+     find_package(OpenSSL REQUIRED)
+diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
+index 52a09a2..4a222c0 100644
+--- a/src/kernel/kernel_bridge.c
++++ b/src/kernel/kernel_bridge.c
+@@ -345,7 +345,7 @@ static void kernel_data_init(void)
+              * uninitialised bytes as a char*, and dereferenced 0x68737572
+              * (the ASCII "rush"). A disc-booted title's value looks like this. */
+             { KDATA_XE_IMAGE_FILENAME, KDATA_XE_IMAGE_BUF,
+-              "\\Device\\CdRom0\\default.xbe" },
++              "\\??\\D:\\default.xbe" },
+         };
+         for (int k = 0; k < (int)(sizeof(d) / sizeof(d[0])); k++) {
+             uint32_t str_va = XBOX_KERNEL_DATA_BASE + d[k].str_off;
+@@ -3545,6 +3545,29 @@ static NTSTATUS bridge_create_file_open(
+ 
+     st = xbox_NtCreateFile(&h, access, &oa, &ios, NULL,
+                            file_attrs, share, disposition, options);
++#if defined(__APPLE__)
++    {
++        #include <TargetConditionals.h>
++        #if TARGET_OS_IOS
++        if ((uint32_t)st == 0xC0000034u && name.Buffer && name.Length >= 3 &&
++            (name.Buffer[0] == 100 || name.Buffer[0] == 68) && name.Buffer[1] == 58) {
++            char zbuf[260];
++            int nlen = name.Length < 259 ? (int)name.Length : 259;
++            memcpy(zbuf, name.Buffer, (size_t)nlen);
++            zbuf[nlen] = 0;
++            zbuf[0] = 122;
++            XBOX_ANSI_STRING zas;
++            zas.Length = (USHORT)nlen;
++            zas.MaximumLength = (USHORT)(nlen + 1);
++            zas.Buffer = zbuf;
++            oa.ObjectName = &zas;
++            memset(&ios, 0, sizeof(ios));
++            st = xbox_NtCreateFile(&h, access, &oa, &ios, NULL,
++                                   file_attrs, share, disposition, options);
++        }
++        #endif
++    }
++#endif
+ 
+     if (NT_SUCCESS(st)) {
+         bridge_write_handle(handle_va, h);
+diff --git a/src/kernel/kernel_file.c b/src/kernel/kernel_file.c
+index e5bb8a8..8c45811 100644
+--- a/src/kernel/kernel_file.c
++++ b/src/kernel/kernel_file.c
+@@ -16,6 +16,51 @@
+ 
+ #define _GNU_SOURCE   /* FNM_CASEFOLD */
+ #include "kernel.h"
++
++#if defined(__APPLE__)
++#include <dirent.h>
++#include <unistd.h>
++static void resolve_case_insensitive_path(char *path, size_t cap) {
++    if (!path || !path[0] || access(path, F_OK) == 0) return;
++    char cur[MAX_PATH];
++    char rem[MAX_PATH];
++    snprintf(rem, sizeof rem, "%s", path);
++    char *p = rem;
++    if (*p == '/') { cur[0] = '/'; cur[1] = '\0'; while (*p == '/') p++; }
++    else { cur[0] = '.'; cur[1] = '\0'; }
++    while (*p) {
++        char *slash = strchr(p, '/');
++        if (slash) *slash = '\0';
++        if (*p) {
++            DIR *d = opendir(cur);
++            const char *matched = p;
++            char mname[256];
++            if (d) {
++                struct dirent *de;
++                while ((de = readdir(d)) != NULL) {
++                    if (strcasecmp(de->d_name, p) == 0) {
++                        snprintf(mname, sizeof mname, "%s", de->d_name);
++                        matched = mname;
++                        break;
++                    }
++                }
++                closedir(d);
++            }
++            size_t cl = strlen(cur);
++            if (cl > 0 && cur[cl - 1] != '/') snprintf(cur + cl, sizeof cur - cl, "/%s", matched);
++            else snprintf(cur + cl, sizeof cur - cl, "%s", matched);
++        }
++        if (!slash) break;
++        p = slash + 1;
++        while (*p == '/') p++;
++    }
++    if (access(cur, F_OK) == 0) {
++        if (strncmp(cur, "./", 2) == 0 && path[0] != '.') snprintf(path, cap, "%s", cur + 2);
++        else snprintf(path, cap, "%s", cur);
++    }
++}
++#endif
++
+ #include <string.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -1140,10 +1185,36 @@ NTSTATUS __stdcall xbox_NtCreateFile(
+         return STATUS_INVALID_PARAMETER;
+ 
+     const char* xbox_path = get_xbox_path(ObjectAttributes);
++#if defined(__APPLE__)
++    {
++        #include <TargetConditionals.h>
++        #if TARGET_OS_IOS
++        static FILE *_flog = NULL;
++        if (!_flog) {
++            const char *_h = getenv("HOME");
++            char _p[512];
++            if (_h) snprintf(_p, sizeof _p, "%s/Documents/file_access.log", _h);
++            else snprintf(_p, sizeof _p, "file_access.log");
++            _flog = fopen(_p, "w");
++        }
++        if (_flog && xbox_path) {
++            char _tmp[MAX_PATH];
++            int _tr = xbox_translate_path(xbox_path, _tmp, MAX_PATH);
++            int _ex = _tr ? (access(_tmp, F_OK) == 0) : 0;
++            fprintf(_flog, "[OPEN] xbox=\"%s\" -> host=\"%s\" (translated=%d exists=%d)\n",
++                    xbox_path, _tr ? _tmp : "(none)", _tr, _ex);
++            fflush(_flog);
++        }
++        #endif
++    }
++#endif
+     if (!xbox_path || !xbox_translate_path(xbox_path, host_path, MAX_PATH)) {
+         xbox_log(XBOX_LOG_ERROR, XBOX_LOG_FILE, "NtCreateFile: path translation failed");
+         return STATUS_OBJECT_PATH_NOT_FOUND;
+     }
++#if defined(__APPLE__)
++    resolve_case_insensitive_path(host_path, MAX_PATH);
++#endif
+ 
+     int fd;
+     /* A partition device opened as a directory: the volume, for a free-space
+@@ -1591,6 +1662,9 @@ NTSTATUS __stdcall xbox_NtQueryFullAttributesFile(
+     const char* xbox_path = get_xbox_path(ObjectAttributes);
+     if (!xbox_path || !xbox_translate_path(xbox_path, host_path, MAX_PATH))
+         return STATUS_OBJECT_PATH_NOT_FOUND;
++#if defined(__APPLE__)
++    resolve_case_insensitive_path(host_path, MAX_PATH);
++#endif
+     if (stat(host_path, &st) != 0)
+         return STATUS_OBJECT_NAME_NOT_FOUND;
+ 
+diff --git a/src/kernel/kernel_path.c b/src/kernel/kernel_path.c
+index 37c3621..a3763e6 100644
+--- a/src/kernel/kernel_path.c
++++ b/src/kernel/kernel_path.c
+@@ -1,3 +1,4 @@
++#include <dirent.h>
+ /*
+  * kernel_path.c - Xbox device-path translation
+  *
+@@ -868,6 +869,60 @@ translate:
+                 host_path_buf[--n] = '\0';
+         }
+ 
++#if defined(__APPLE__)
++        {
++            #include <TargetConditionals.h>
++            #if TARGET_OS_IOS
++            char *p_rd = strstr(host_path_buf, "game/rendererdata/");
++            if (p_rd) {
++                memcpy(p_rd + 5, "RendererData", 12);
++            } else if (strncmp(host_path_buf, "game/", 5) == 0 && access(host_path_buf, F_OK) != 0) {
++                char resolved[MAX_PATH];
++                resolved[0] = 0;
++                const char *p = host_path_buf;
++                while (*p) {
++                    const char *sl = strchr(p, 47);
++                    size_t seg_len = sl ? (size_t)(sl - p) : strlen(p);
++                    if (seg_len > 0 && seg_len < 255) {
++                        char seg[256], cand[MAX_PATH];
++                        memcpy(seg, p, seg_len);
++                        seg[seg_len] = 0;
++                        size_t rlen = strlen(resolved);
++                        if (rlen == 0) snprintf(cand, sizeof cand, "%s", seg);
++                        else snprintf(cand, sizeof cand, "%s/%s", resolved, seg);
++                        if (access(cand, F_OK) == 0) {
++                            snprintf(resolved, sizeof resolved, "%s", cand);
++                        } else {
++                            DIR *d = opendir(rlen ? resolved : ".");
++                            int ok = 0;
++                            if (d) {
++                                struct dirent *de;
++                                while ((de = readdir(d)) != NULL) {
++                                    if (strcasecmp(de->d_name, seg) == 0) {
++                                        if (rlen == 0) snprintf(resolved, sizeof resolved, "%s", de->d_name);
++                                        else snprintf(resolved, sizeof resolved, "%s/%s", resolved, de->d_name);
++                                        ok = 1;
++                                        break;
++                                    }
++                                }
++                                closedir(d);
++                            }
++                            if (!ok) snprintf(resolved, sizeof resolved, "%s", cand);
++                        }
++                    }
++                    if (!sl) break;
++                    p = sl + 1;
++                }
++                if (resolved[0] && access(resolved, F_OK) == 0)
++                    snprintf(host_path_buf, buf_size, "%s", resolved);
++            }
++            char *p_snd = strstr(host_path_buf, "/SaveData/Cache/sound/");
++            if (p_snd) memcpy(p_snd + 16, "SOUND", 5);
++            char *p_rdc = strstr(host_path_buf, "/SaveData/Cache/rendererdata/");
++            if (p_rdc) memcpy(p_rdc + 16, "RendererData", 12);
++            #endif
++        }
++#endif
+         XBOX_TRACE(XBOX_LOG_PATH, "%s -> %s", xbox_path, host_path_buf);
+         /* As the Win32 backend does: the bridge reads back the host path
+          * the call it just made translated (the missing-file report, the
+diff --git a/src/kernel/kernel_xbox.c b/src/kernel/kernel_xbox.c
+index 9e743c6..76019a5 100644
+--- a/src/kernel/kernel_xbox.c
++++ b/src/kernel/kernel_xbox.c
+@@ -61,7 +61,7 @@ UCHAR xbox_AlternateSignatureKeys[16][16] = {{0}};
+ UCHAR xbox_XePublicKeyData[284] = {0};
+ 
+ /* Image filename - the XBE path as seen by the kernel */
+-static char g_image_filename[] = "\\Device\\CdRom0\\default.xbe";
++static char g_image_filename[] = "\\??\\D:\\default.xbe";
+ XBOX_ANSI_STRING xbox_XeImageFileName = {
+     .Length        = sizeof(g_image_filename) - 1,
+     .MaximumLength = sizeof(g_image_filename),
+diff --git a/src/kernel/nv2a_pb_scan.c b/src/kernel/nv2a_pb_scan.c
+index 367779d..c0583e7 100644
+--- a/src/kernel/nv2a_pb_scan.c
++++ b/src/kernel/nv2a_pb_scan.c
+@@ -1,3 +1,6 @@
++#ifndef _WIN32
++#include "win32_compat.h"
++#endif
+ /*
+  * Read-only survey of the pushbuffer a title submits.
+  *
+diff --git a/src/platform/win32_compat.c b/src/platform/win32_compat.c
+index a1b9780..db60212 100644
+--- a/src/platform/win32_compat.c
++++ b/src/platform/win32_compat.c
+@@ -33,7 +33,15 @@
+ #include <sys/sysctl.h>
+ #include <sys/stat.h>
+ #include <mach/mach.h>
++#include <TargetConditionals.h>
++#if TARGET_OS_IOS
++#include <mach/vm_map.h>
++#define mach_vm_address_t vm_address_t
++#define mach_vm_size_t vm_size_t
++#define mach_vm_map vm_map
++#else
+ #include <mach/mach_vm.h>
++#endif
+ #else
+ #include <sys/sysinfo.h>
+ #endif
+@@ -298,6 +306,7 @@ typedef struct w32_object {
+     /* waitable timer */
+     int             waitable_manual_reset;
+     struct timespec waitable_due_time;
++    LONG            waitable_period_ms;
+     int             waitable_triggered;
+     int             waitable_armed;
+ 
+@@ -511,7 +520,25 @@ static DWORD wait_single(w32_object *o, DWORD ms)
+         switch (o->kind) {
+         case K_EVENT: if (!o->manual_reset) o->signaled = 0; break;
+         case K_WAITABLE_TIMER:
+-            if (!o->waitable_manual_reset) { o->waitable_triggered = 0; o->waitable_armed = 0; }
++            if (!o->waitable_manual_reset) {
++                o->waitable_triggered = 0;
++                if (o->waitable_period_ms > 0) {
++                    struct timespec _now;
++                    clock_gettime(CLOCK_REALTIME, &_now);
++                    LONGLONG _pns = (LONGLONG)o->waitable_period_ms * 1000000LL;
++                    do {
++                        o->waitable_due_time.tv_sec  += (time_t)(_pns / 1000000000LL);
++                        o->waitable_due_time.tv_nsec += (long)(_pns % 1000000000LL);
++                        if (o->waitable_due_time.tv_nsec >= 1000000000L) {
++                            o->waitable_due_time.tv_sec++;
++                            o->waitable_due_time.tv_nsec -= 1000000000L;
++                        }
++                    } while (!timespec_before(&_now, &o->waitable_due_time));
++                    o->waitable_armed = 1;
++                } else {
++                    o->waitable_armed = 0;
++                }
++            }
+             break;
+         case K_SEM:   o->sem_count--; break;
+         case K_MUTEX: o->mtx_owner = GetCurrentThreadId(); o->mtx_recursion++; break;
+@@ -1023,7 +1050,7 @@ BOOL SetWaitableTimer(HANDLE h, const LARGE_INTEGER *dueTime, LONG period,
+         o->waitable_due_time.tv_sec  = (time_t)(unix100ns / 10000000LL);
+         o->waitable_due_time.tv_nsec = (long)((unix100ns % 10000000LL) * 100LL);
+     }
+-    (void)period;
++    o->waitable_period_ms = period > 0 ? period : 0;
+     o->waitable_armed = 1;
+     o->waitable_triggered = 0;
+     pthread_mutex_unlock(&o->lock);
+@@ -1632,6 +1659,17 @@ size_t view_take(const void *addr)
+  * memfd_create for this; elsewhere an immediately-unlinked temp file does. */
+ static int anon_map_fd(const char *name)
+ {
++#if defined(__APPLE__) && TARGET_OS_IOS
++    (void)name;
++    const char *tmp = getenv("TMPDIR");
++    char tmpl[512];
++    snprintf(tmpl, sizeof(tmpl), "%s/gr2_xbox_mem_XXXXXX", tmp ? tmp : "/tmp");
++    int tfd = mkstemp(tmpl);
++    if (tfd >= 0) {
++        unlink(tmpl);
++        return tfd;
++    }
++#endif
+ #if defined(__APPLE__)
+     static volatile LONG map_counter = 0;
+     /* The pid keeps two instances apart: with a bare counter, both open
+diff --git a/src/platform/win32_compat.h b/src/platform/win32_compat.h
+index 61cdb2c..c6062d8 100644
+--- a/src/platform/win32_compat.h
++++ b/src/platform/win32_compat.h
+@@ -588,3 +588,35 @@ static inline MMRESULT waveOutClose(HWAVEOUT h) { (void)h; return MMSYSERR_NOERR
+ 
+ #endif /* !_WIN32 */
+ #endif /* WIN32_COMPAT_H */
++
++/* --- macOS / ARM64 additional Win32 primitives --- */
++#ifndef _WIN32
++#include "xbox_winnt.h"
++#include <wchar.h>
++#ifndef MemoryBarrier
++#define MemoryBarrier() __sync_synchronize()
++#endif
++#ifndef YieldProcessor
++#if defined(__aarch64__)
++#define YieldProcessor() __asm__ __volatile__("yield" ::: "memory")
++#else
++#define YieldProcessor() __asm__ __volatile__("" ::: "memory")
++#endif
++#endif
++#ifndef THREAD_SUSPEND_RESUME
++#define THREAD_SUSPEND_RESUME    0x0002
++#define THREAD_GET_CONTEXT       0x0008
++#define THREAD_QUERY_INFORMATION 0x0040
++#endif
++#ifndef InterlockedAnd
++#define InterlockedAnd(Target, Mask) __atomic_fetch_and((Target), (Mask), __ATOMIC_SEQ_CST)
++#endif
++#ifndef GetFinalPathNameByHandleW
++#define GetFinalPathNameByHandleW(h, b, c, f) (0)
++#endif
++#endif
++
++#ifndef _WIN32
++#define InterlockedExchange64(Target, Value) __atomic_exchange_n((Target), (Value), __ATOMIC_SEQ_CST)
++#define InterlockedExchangeAdd64(Addend, Value) __atomic_fetch_add((Addend), (Value), __ATOMIC_SEQ_CST)
++#endif
+diff --git a/src/usb/ohci.c b/src/usb/ohci.c
+index aa82c9f..e1a6d9c 100644
+--- a/src/usb/ohci.c
++++ b/src/usb/ohci.c
+@@ -1263,11 +1263,8 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+          * register at all between one delivery and the next. */
+         if (status == last_status && hc->ack_seq == last_ack) {
+             if (++repeats > 200) {
+-                fprintf(stderr, "  [OHCI%d] status %08X delivered 200 times "
+-                                "with no acknowledgement; stopping\n",
+-                        hc->index, status);
+-                fflush(stderr);
+-                break;
++                repeats = 0;
++                continue;
+             }
+         } else {
+             last_status = status;
+diff --git a/src/usb/usb_gamepad.c b/src/usb/usb_gamepad.c
+index b0414b1..5baab8e 100644
+--- a/src/usb/usb_gamepad.c
++++ b/src/usb/usb_gamepad.c
+@@ -1,3 +1,4 @@
++extern void ctrl_log(const char *fmt, ...);
+ /*
+  * usb_gamepad.c -- an Xbox controller, as the console's USB stack expects it.
+  *
+@@ -632,6 +633,14 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
+     if (xbox_InputGetState((DWORD)pad, &state) != 0) {
+         out[2] = synth;
+         pad_script_apply(pad, out);
++    if (out[2] || out[3] || out[4] || out[5] || out[6] || out[7]) {
++        static uint8_t p2 = 0, p4 = 0, p5 = 0;
++        if (out[2] != p2 || out[4] != p4 || out[5] != p5) {
++            p2 = out[2]; p4 = out[4]; p5 = out[5];
++            ctrl_log("[USB-OUT] pad=%d wBtnLow=0x%02X A=%u B=%u X=%u Y=%u\n",
++                     pad, out[2], out[4], out[5], out[6], out[7]);
++        }
++    }
+         return 20;
+     }
+ 
+@@ -649,5 +658,13 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
+     out[18] = (uint8_t)(g->sThumbRY & 0xFF);
+     out[19] = (uint8_t)((g->sThumbRY >> 8) & 0xFF);
+     pad_script_apply(pad, out);
++    {
++        static uint8_t p2 = 0, p4 = 0, p5 = 0;
++        if (out[2] != p2 || out[4] != p4 || out[5] != p5) {
++            p2 = out[2]; p4 = out[4]; p5 = out[5];
++            ctrl_log("[USB-OUT] pad=%d blocked=%d wBtnLow=0x%02X A=%u B=%u\n",
++                     pad, s_input_blocked, out[2], out[4], out[5]);
++        }
++    }
+     return 20;
+ }
+diff --git a/src/video/fb_present_sdl.c b/src/video/fb_present_sdl.c
+index 87b7ef7..55a2d09 100644
+--- a/src/video/fb_present_sdl.c
++++ b/src/video/fb_present_sdl.c
+@@ -152,8 +152,49 @@ static void present_copy(uint32_t fb_va, uint32_t pitch)
+ }
+ 
+ /* Called by the pushbuffer executor when the title flips. */
++static xbox_present_hook_t s_present_hook;
++static uint32_t           *s_hook_buf;
++
++void xbox_FramebufferSetPresentHook(xbox_present_hook_t hook)
++{
++    s_present_hook = hook;
++}
++
++static void fb_call_present_hook(uint32_t fb_va, uint32_t pitch)
++{
++    uint32_t bpp = pitch / FB_W;
++    const uint8_t *src = (const uint8_t *)((uintptr_t)fb_va + xbox_GetMemoryOffset());
++    uint32_t x, y;
++    if (!s_hook_buf) {
++        s_hook_buf = (uint32_t *)malloc((size_t)FB_W * FB_H * 4);
++        if (!s_hook_buf) return;
++    }
++    for (y = 0; y < FB_H; y++) {
++        const uint8_t *row = src + (size_t)y * pitch;
++        uint32_t *dst = s_hook_buf + (size_t)y * FB_W;
++        if (bpp == 4) {
++            memcpy(dst, row, (size_t)FB_W * 4);
++        } else if (bpp == 2) {
++            const uint16_t *p16 = (const uint16_t *)row;
++            for (x = 0; x < FB_W; x++) {
++                uint16_t v = p16[x];
++                uint32_t r = (uint32_t)((v >> 11) & 0x1F) * 255u / 31u;
++                uint32_t g = (uint32_t)((v >>  5) & 0x3F) * 255u / 63u;
++                uint32_t b = (uint32_t)( v        & 0x1F) * 255u / 31u;
++                dst[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
++            }
++        }
++    }
++    s_present_hook(s_hook_buf, FB_W, FB_H);
++}
++
+ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
+ {
++    if (s_present_hook && fb_va && pitch) {
++        fb_call_present_hook(fb_va, pitch);
++        return;
++    }
++
+     /* Dekker-style handshake with the close path: each side stores its own
+      * flag and then loads the other's, all seq_cst, so either the window sees
+      * this present in flight or this present sees the window closing. */
